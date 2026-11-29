@@ -25,7 +25,7 @@ local addonName, ns = ...
 -- words in a setting's tooltip, buttons of its own to look at, and so on).
 ---------------------------------------------------------------------------
 
-local VERSION = 1
+local VERSION = 2
 -- Builds of the same VERSION (test builds while a version is in a pull
 -- request): the higher one wins too. Raise it with each change while VERSION
 -- stays put; back to 0 with a new VERSION.

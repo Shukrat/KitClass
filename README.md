@@ -30,7 +30,7 @@ Each class kit's `.pkgmeta` pulls this repository into `Libs/KitClass` when a re
 externals:
   Libs/KitClass:
     url: https://github.com/Shukrat/KitClass
-    tag: v1
+    tag: v2
 ```
 
 The kit's `.toc` loads `Libs\KitClass\KitClass.xml` straight after `Libs\KitCore\KitCore.lua`. The `.xml` loads `KitClass.lua` and then each part. The kit gets Kit Class as `ns.Class` (also `_G.KitClass`).

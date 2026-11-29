@@ -20,7 +20,7 @@ Warlock Kit and Druid Kit each have their own copies of these, already drifting 
 - "Your pick" spell slots (drag a spell from your spellbook onto a slot) and Hide spells you haven't learned
 - Later: raid assignments (Warlock Kit's curses, Paladin Kit's blessings, Shaman Kit's totems)
 
-What every kit can use, class or not, goes in Kit Core instead: as of Kit Core v40, close by itself, mute reminders in inns/cities, show the line, and `U.Quiet()`.
+What every kit can use, class or not, goes in Kit Core instead: as of Kit Core v37, close by itself, mute reminders in inns/cities, show the line, and `U.Quiet()`.
 
 ## How a kit uses it
 

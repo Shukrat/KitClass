@@ -2,4 +2,5 @@
     <!-- Kit Class: load after Libs\KitCore\KitCore.lua. -->
     <Script file="KitClass.lua"/>
     <Script file="Range.lua"/>
+    <Script file="Profiles.lua"/>
 </Ui>

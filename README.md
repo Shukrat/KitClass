@@ -7,6 +7,7 @@ Used by: Warlock Kit and Druid Kit. Shaman, Mage and Paladin Kit to follow.
 ## What's in it
 
 - **Range dot** (`Range.lua`, from v1): a dot on the top right of a kit's buttons while you have a target, white in range and red out of range, so it reads without colour. A button you can't afford darkens instead of Kit Core's red, so red only ever means range. Started in Warlock Kit, copied into Druid Kit.
+- **Profiles** (`Profiles.lua`, from v3): named sets of some of a kit's settings, one picked for each of your specs (dual spec), with a window of their own to make and set them up in. Everything is a profile: the first time a character loads it, what it had becomes "<Name>'s setup", used by both its specs. Profiles, and which character's spec uses which, are shared by all your characters. The window lists the profiles (built-in ones first, numbered with the specs that use them) and shows the one picked in the kit's own cards; changes wait in a draft for Save (Cancel drops them), so any profile can be set up without touching the kit, and saving the one in use puts it on the kit (out of combat). New, Copy, Rename, Delete (asking which profile its users move to) and Reset (built-in ones). Also a Profiles page for the kit's settings window and a line for its right-click menu. Started in Warlock Kit (1.20.0).
 
 ## What's moving in next
 
@@ -34,6 +35,23 @@ externals:
 ```
 
 The kit's `.toc` loads `Libs\KitClass\KitClass.xml` straight after `Libs\KitCore\KitCore.lua`. The `.xml` loads `KitClass.lua` and then each part. The kit gets Kit Class as `ns.Class` (also `_G.KitClass`).
+
+Profiles work the same way:
+
+```lua
+ns.Class.Profiles.Attach(ns.kit, {
+    keys = { "db.tbRows", "char.pinned", "char.picks.c1", ... }, -- what a profile holds ("db." the kit's, "char." the character's)
+    presets = { { key = "fireDestro", name = "Fire Destruction", vals = { ... } } }, -- built-in ones
+    tip = L["A profile holds ..."], title = L["Warlock Kit profiles"], icon = "Interface\\Icons\\...",
+    sections = function(kit) return { { title, hint, make = function(parent, w, api) ... end } } end, -- the window's cards
+    Changed = function(kit) ... end, -- after the settings in use changed
+})
+-- then: ns.Class.Profiles.Settings(kit, S) for the settings page,
+-- ns.Class.Profiles.Menu(kit, root) in the right-click menu, and
+-- ns.Class.Profiles.Toggle(kit) for a slash command.
+```
+
+A section's `make` builds its card's frame with a `Paint()` that reads the profile through `api.Get(path)` and changes it with `api.Set(path, v)` / `api.SetMany({ { path, v }, ... })`, into the draft. The top of `Profiles.lua` has the rest.
 
 Each part works on the kit objects Kit Core makes, not on the kit's own `ns`, so one copy serves any kit. The kit attaches itself after `KitCore.NewKit` and hands over what's its own:
 

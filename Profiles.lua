@@ -18,6 +18,8 @@ if ns.kclOlder then return end -- (a newer Kit Class is loaded: it runs this)
 --               wide with its height set and a Paint() that reads the
 --               profile through api (below) and can change its height.
 --     Changed = fn(kit): after the settings in use changed (a swap, a save).
+--     loose = { [path] = true }: tables where false means the same as not
+--               there (char.pinned always is).
 --   })
 -- after Kit Core's NewKit. "db." is in the kit's settings, "char." in this
 -- character's; a table is copied whole. A preset's settings it doesn't give
@@ -78,19 +80,35 @@ local function Copy(v)
 end
 P.Copy = Copy
 
--- Nothing there: nil, false or an empty table all read the same to a kit.
+-- Nothing there: nil, false or an empty table all read the same to a kit
+-- as a whole setting.
 local function Empty(v) return v == nil or v == false or (type(v) == "table" and next(v) == nil) end
 
--- The same setting? (nil, false and {} count as one.)
-local function Same(a, b)
-    if Empty(a) and Empty(b) then return true end
+-- The same setting? A setting that's nil, false or {} counts as one. Inside
+-- a table, false and nil differ (the target bar's tbSpots: false is
+-- hidden, nil shown), unless loose: tables where false is just "not on"
+-- (Kit Core's pinned table holds false for every slot that isn't).
+local function Same(a, b, loose, inner)
+    if not inner or loose then
+        if Empty(a) and Empty(b) then return true end
+    elseif a == nil and b == nil then
+        return true
+    end
     if type(a) ~= type(b) then return false end
     if type(a) ~= "table" then return a == b end
-    for k, v in pairs(a) do if not Same(v, b[k]) then return false end end
-    for k, v in pairs(b) do if a[k] == nil and not Empty(v) then return false end end
+    for k, v in pairs(a) do if not Same(v, b[k], loose, true) then return false end end
+    for k, v in pairs(b) do if a[k] == nil and not Same(nil, v, loose, true) then return false end end
     return true
 end
 P.Same = Same
+
+-- Settings whose tables are loose (above): Kit Core's pins, and any the kit
+-- names (opts.loose = { path = true }).
+local LOOSE = { ["char.pinned"] = true }
+local function Loose(kit, path)
+    local o = P.kits[kit]
+    return LOOSE[path] or (o and o.loose and o.loose[path]) or false
+end
 
 -- Where a key lives: the table holding it, and its last part
 -- ("db.tbRows": db, "tbRows"). make: make tables on the way.
@@ -173,7 +191,7 @@ end
 
 local function SameVals(kit, a, b)
     for _, path in ipairs(Keys(kit)) do
-        if not Same(a and a[path] and a[path].v, b and b[path] and b[path].v) then return false end
+        if not Same(a and a[path] and a[path].v, b and b[path] and b[path].v, Loose(kit, path)) then return false end
     end
     return true
 end
@@ -1078,7 +1096,7 @@ local function Build(kit)
     end
     local function SetOne(base, path, v)
         local b = base[path]
-        if Same(v, b and b.v) then W.draft[path] = nil else W.draft[path] = { v = Copy(v) } end
+        if Same(v, b and b.v, Loose(kit, path)) then W.draft[path] = nil else W.draft[path] = { v = Copy(v) } end
     end
     function api.Set(path, v)
         SetOne(Base(), path, v)
@@ -1297,7 +1315,7 @@ local function Build(kit)
         -- (draft entries the profile has come round to aren't changes any more)
         for path, e in pairs(W.draft) do
             local b = W.base[path]
-            if Same(e.v, b and b.v) then W.draft[path] = nil end
+            if Same(e.v, b and b.v, Loose(kit, path)) then W.draft[path] = nil end
         end
         local g = Group(kit)
         local dual = P.HasDualSpec()

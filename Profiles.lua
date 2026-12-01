@@ -51,6 +51,8 @@ if ns.kclOlder then return end -- (a newer Kit Class is loaded: it runs this)
 --                      (don't change a table it gives: copy it, then Set)
 --   api.Set(path, v)   into the draft (back to the profile's: out of it)
 --   api.SetMany({ { path, v }, ... })   several at once (a v can be nil)
+--   api.Repaint()      paint the window again (a card that changed what it
+--                      shows, or its height, without changing the profile)
 --   api.kit, api.Id(), api.InUse(), api.Copy(t), api.UI (the helpers below),
 --   api.Tip(owner, title, text), api.Anchor() (the window, for tooltips)
 ---------------------------------------------------------------------------
@@ -1108,6 +1110,9 @@ local function Build(kit)
         Paint()
     end
     function api.Tip(owner, t, text) UI.Tip(owner, t, text, Anchor) end
+    -- Paint the whole window again (a section that changed what it shows,
+    -- or its height, without changing the profile).
+    function api.Repaint() Paint() end
     for i, s in ipairs(o.sections and o.sections(kit) or {}) do
         local card = CreateFrame("Frame", nil, child)
         local bg = card:CreateTexture(nil, "BACKGROUND")

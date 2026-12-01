@@ -156,6 +156,16 @@ local function Default(kit, path)
     return nil
 end
 
+-- A value as it counts: one not set is the kit's default.
+local function Resolved(kit, path, v)
+    if v == nil then return Default(kit, path) end
+    return v
+end
+-- Two values for a key the same, as they count.
+local function SameAt(kit, path, a, b)
+    return Same(Resolved(kit, path, a), Resolved(kit, path, b), Loose(kit, path))
+end
+
 local function Live(kit) return { db = kit.db, char = kit.cdb } end
 local function Keys(kit) return O(kit).keys or {} end
 
@@ -193,7 +203,7 @@ end
 
 local function SameVals(kit, a, b)
     for _, path in ipairs(Keys(kit)) do
-        if not Same(a and a[path] and a[path].v, b and b[path] and b[path].v, Loose(kit, path)) then return false end
+        if not SameAt(kit, path, a and a[path] and a[path].v, b and b[path] and b[path].v) then return false end
     end
     return true
 end
@@ -440,12 +450,31 @@ local function Migrate(kit)
     db.ownShared = nil
 end
 
+-- Settings a kit has added to its profiles since one was saved: until now
+-- they were the same whichever profile was in use, so each saved profile
+-- takes them as they are (and putting it in changes nothing).
+local function FillNew(kit)
+    local snap
+    for _, p in pairs(kit.db.profiles or {}) do
+        if type(p) == "table" and type(p.vals) == "table" then
+            for _, path in ipairs(Keys(kit)) do
+                if p.vals[path] == nil then
+                    snap = snap or P.Snap(kit)
+                    p.vals[path] = Copy(snap[path])
+                end
+            end
+        end
+    end
+end
+P.FillNew = FillNew
+
 -- At login, before the kit builds: this character's profile in.
 function P.Load(kit)
     local o = O(kit)
     if not o or o.loaded then return end
     o.loaded = true
     Migrate(kit)
+    FillNew(kit)
     local g = Group(kit)
     local id = P.SpecOf(kit, g)
     P.Apply(kit, Stored(kit, id))
@@ -1090,15 +1119,16 @@ local function Build(kit)
     local function Base() return P.Values(kit, W.sel) end
     function api.Id() return W.sel end
     function api.InUse() return W.sel == kit.cdb.profileInUse end
+    -- (a setting the profile doesn't set reads as the kit's default)
     function api.Get(path)
         local e = W.draft[path]
-        if e then return e.v end
+        if e then return Resolved(kit, path, e.v) end
         local b = W.base and W.base[path]
-        return b and b.v
+        return Resolved(kit, path, b and b.v)
     end
     local function SetOne(base, path, v)
         local b = base[path]
-        if Same(v, b and b.v, Loose(kit, path)) then W.draft[path] = nil else W.draft[path] = { v = Copy(v) } end
+        if SameAt(kit, path, v, b and b.v) then W.draft[path] = nil else W.draft[path] = { v = Copy(v) } end
     end
     function api.Set(path, v)
         SetOne(Base(), path, v)
@@ -1320,7 +1350,7 @@ local function Build(kit)
         -- (draft entries the profile has come round to aren't changes any more)
         for path, e in pairs(W.draft) do
             local b = W.base[path]
-            if Same(e.v, b and b.v, Loose(kit, path)) then W.draft[path] = nil end
+            if SameAt(kit, path, e.v, b and b.v) then W.draft[path] = nil end
         end
         local g = Group(kit)
         local dual = P.HasDualSpec()

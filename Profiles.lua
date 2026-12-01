@@ -1455,8 +1455,13 @@ local function Build(kit)
         local cw = sf.Size()
         local cy = 0
         for _, card in ipairs(cards) do
-            card:ClearAllPoints()
-            card:SetPoint("TOPLEFT", 0, -cy)
+            -- (moved only when its spot changes: a card re-anchored while
+            -- one of its sliders is being dragged can drop the drag)
+            if card.atY ~= cy then
+                card.atY = cy
+                card:ClearAllPoints()
+                card:SetPoint("TOPLEFT", 0, -cy)
+            end
             card:SetWidth(cw)
             if not card.body and card.make then
                 card.body = card.make(card, cw - 2 * CARD_PAD, api)

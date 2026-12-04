@@ -3,8 +3,9 @@ if ns.kclOlder then return end -- (a newer Kit Class is loaded: it runs this)
 
 ---------------------------------------------------------------------------
 -- Profiles (from v3, first in Warlock Kit): named sets of some of a kit's
--- settings, one picked for each of your specs (dual spec), and a window of
--- their own to make and set them up in.
+-- settings, one picked for each of your specs (dual spec). From v4 they're
+-- set up in the kit's own settings window (see "Profiles in the kit's
+-- settings window" below), not a window of their own.
 --
 -- A kit lists the settings a profile holds, and can ship built-in ones:
 --   KitClass.Profiles.Attach(kit, {
@@ -12,11 +13,8 @@ if ns.kclOlder then return end -- (a newer Kit Class is loaded: it runs this)
 --     presets = { { key = "fireDestro", name = "Fire Destruction",
 --                   vals = { ["db.tbRows"] = { ... } } }, ... },
 --     tip     = "what a profile holds", in the kit's own words,
---     title   = the window's title, icon = its icon (a texture),
---     sections = fn(kit) -> { { title, hint, make = fn(parent, w, api) }, ... }:
---               the window's editor, the kit's own. make builds a frame w
---               wide with its height set and a Paint() that reads the
---               profile through api (below) and can change its height.
+--     editPage = the title of the settings page that Edit (on the Profiles
+--               page) goes to, where most of what a profile holds is.
 --     Changed = fn(kit): after the settings in use changed (a swap, a save).
 --     loose = { [path] = true }: tables where false means the same as not
 --               there (char.pinned always is).
@@ -40,21 +38,20 @@ if ns.kclOlder then return end -- (a newer Kit Class is loaded: it runs this)
 -- have changed it, or the shared part, since). A swap seen in combat waits
 -- for the end of the fight.
 --
--- The window edits any profile, in use or not, without touching the kit:
--- changes wait in a draft until Save (Cancel drops them). Saving the
--- profile in use puts it on the kit, out of combat only; any other profile
--- can be saved in combat too. A draft lives until it's saved or dropped,
--- closing the window included, so nothing's lost by closing it.
+-- The settings window edits any profile, in use or not (P.Edit), saved as
+-- you change it: the one in use is the kit's own settings, as always; any
+-- other is changed where it's kept, without touching the kit. The one in
+-- use can't change in combat; any other can.
 --
--- api, for the kit's sections:
---   api.Get(path)      the value shown: the draft's, else the profile's
---                      (don't change a table it gives: copy it, then Set)
---   api.Set(path, v)   into the draft (back to the profile's: out of it)
+-- P.EditApi(kit), for a kit's own frames in the settings window:
+--   api.Get(path)      the value shown, the profile being edited's (a setting
+--                      it doesn't set reads as the kit's default; don't
+--                      change a table it gives: copy it, then Set)
+--   api.Set(path, v)   saved into that profile at once
 --   api.SetMany({ { path, v }, ... })   several at once (a v can be nil)
---   api.Repaint()      paint the window again (a card that changed what it
---                      shows, or its height, without changing the profile)
---   api.kit, api.Id(), api.InUse(), api.Copy(t), api.UI (the helpers below),
---   api.Tip(owner, title, text), api.Anchor() (the window, for tooltips)
+--   api.Repaint()      paint the settings again
+--   api.kit, api.Id(), api.InUse(), api.Locked(), api.Copy(t), api.UI (the
+--   helpers below), api.Tip(owner, title, text), api.Anchor() (the window)
 ---------------------------------------------------------------------------
 
 local K = ns.Class
@@ -480,6 +477,7 @@ function P.Load(kit)
     P.Apply(kit, Stored(kit, id))
     kit.cdb.profileInUse, kit.cdb.profileGroup = id, g
     o.live = true
+    P.Hook(kit) -- (v4: the settings window's rows can edit another profile)
 end
 
 -- Put profile `to` in use, saving the one that was. noStore: the one that
@@ -628,19 +626,31 @@ function P.Attach(kit, opts)
         return build(self, ...)
     end
     -- A change made on the kit itself (a drawer pick, pinning) shows in the
-    -- window too while it's open (once, a moment after a run of refreshes).
+    -- settings window too while it's open (once, a moment after a run of
+    -- refreshes).
     local refresh = kit.Refresh
     kit.Refresh = function(self, ...)
         local r = { refresh(self, ...) }
-        local w = O(self) and O(self).win
-        if w and w:IsShown() and not w.queued and C_Timer and C_Timer.After then
-            w.queued = true
+        local o = O(self)
+        local ui = self.optionsUI
+        if o and ui and ui.frame and ui.frame:IsShown() and not o.queued and C_Timer and C_Timer.After then
+            o.queued = true
             C_Timer.After(0.2, function()
-                w.queued = nil
-                if w:IsShown() then w.Paint() end
+                o.queued = nil
+                P.Paint(self)
             end)
         end
         return unpack(r)
+    end
+    -- (v4) The settings window: the profile chip by its title, and every
+    -- time it opens, back on the profile in use.
+    kit.OptionsHeaderExtra = function(k, win, title) P.HeaderChip(k, win, title) end
+    local shown = kit.OptionsShown
+    kit.OptionsShown = function(k)
+        if shown then shown(k) end
+        P.editing[k] = nil
+        O(k).renaming, O(k).renameErr = nil, nil
+        P.Paint(k)
     end
     if not P.events then
         P.events = CreateFrame("Frame")
@@ -879,710 +889,591 @@ local HEAD_H, STRIP_H, LIST_W, FOOT_H, PAD = 40, 40, 200, 46, 14
 local ROW_H = 22
 local CARD_PAD, CARD_GAP = 12, 12
 
-local function Badge(parent)
-    local f = CreateFrame("Frame", nil, parent)
-    f:SetSize(14, 14)
-    f.bg = f:CreateTexture(nil, "BACKGROUND")
-    f.bg:SetAllPoints()
-    UI.GoldEdge(f, 0.8)
-    f.text = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    f.text:SetPoint("CENTER", 0, 0)
-    function f.Set(n, live)
-        f.text:SetText(tostring(n))
-        if live then
-            f.bg:SetColorTexture(1, 0.82, 0, 1)
-            f.text:SetTextColor(0.06, 0.05, 0.07)
-        else
-            f.bg:SetColorTexture(0, 0, 0, 0.6)
-            f.text:SetTextColor(1, 0.82, 0)
-        end
+---------------------------------------------------------------------------
+-- Profiles in the kit's settings window (v4)
+--
+-- No window of their own any more. The settings window has a chip by its
+-- title saying which profile it's editing: the one in use whenever it
+-- opens. Picking another in the chip edits that one instead: the settings
+-- it holds (Buttons, the little kit, the target bar's DoTs) read and save
+-- straight into it, as you change them, and your kit stays as it is; a
+-- line across the top of every page says so, with the way back. Cards a
+-- profile holds carry its name (Kit Core v43's tag); everything else is
+-- shared. The profile in use can't change in combat (its settings lock till
+-- the fight's over); any other can. The Profiles page has which profile
+-- each spec uses and the list to edit, copy, rename, delete or reset them.
+--
+-- The kit's settings point at the profile being edited through Kit Core's
+-- C.optRedirect (its tables: db, cdb, cdb.picks, cdb.pinned) and lock
+-- through C.optLocked. Its own frames (the little kit, the target bar's
+-- list) use P.EditApi(kit): Get, Set, SetMany, Repaint, Id, InUse, kit,
+-- Copy, UI, Tip, Anchor, as the window's api was.
+---------------------------------------------------------------------------
+
+P.editing = P.editing or {} -- [kit] = the profile the settings window edits (nil: the one in use)
+
+local function KeySet(kit)
+    local o = O(kit)
+    if not o.keySet then
+        o.keySet = {}
+        for _, path in ipairs(Keys(kit)) do o.keySet[path] = true end
     end
-    return f
+    return o.keySet
+end
+P.IsKey = function(kit, path) return KeySet(kit)[path] and true or false end
+
+-- The profile the settings window is editing.
+function P.EditId(kit)
+    local id = P.editing[kit]
+    if id and P.Exists(kit, id) and id ~= kit.cdb.profileInUse then return id end
+    P.editing[kit] = nil
+    return kit.cdb.profileInUse
+end
+-- Editing one that isn't in use (its settings aren't the kit's).
+function P.EditingOther(kit)
+    local o = O(kit)
+    return (o and o.live and P.EditId(kit) ~= kit.cdb.profileInUse) and true or false
 end
 
-local function Build(kit)
-    local o = O(kit)
-    local win = UI.Panel("Frame", (kit.prefix or "Kit") .. "ProfilesWindow", UIParent)
-    win:SetSize(WIN_W, WIN_H)
-    win:SetPoint("CENTER")
-    win:SetFrameStrata("DIALOG")
-    win:SetToplevel(true)
-    win:SetClampedToScreen(true)
-    win:EnableMouse(true)
-    win:SetMovable(true)
-    win:Hide()
-    if UISpecialFrames then table.insert(UISpecialFrames, win:GetName()) end -- (Esc closes it; a draft stays)
-    local W = { sel = nil, draft = {}, kit = kit }
-    win.state = W
-    local function Anchor() return win end
+local function StoredGet(kit, id, path)
+    local vals = Stored(kit, id) or {}
+    local e = vals[path]
+    return Resolved(kit, path, e and e.v)
+end
+local function StoredSet(kit, id, path, v)
+    local vals = Copy(Stored(kit, id) or {})
+    vals[path] = { v = Copy(v) }
+    Store(kit, id, vals)
+end
+local function LiveGet(kit, path)
+    local t, key = Where(Live(kit), path)
+    return Resolved(kit, path, t and t[key])
+end
+local function LiveSet(kit, path, v)
+    local t, key = Where(Live(kit), path, true)
+    if t then Put(t, key, v) end
+end
 
-    -- Head: icon, title, close. Dragged by it.
-    local head = CreateFrame("Frame", nil, win)
-    head:SetPoint("TOPLEFT", 4, -4)
-    head:SetPoint("TOPRIGHT", -4, -4)
-    head:SetHeight(HEAD_H - 4)
-    head:EnableMouse(true)
-    head:RegisterForDrag("LeftButton")
-    head:SetScript("OnDragStart", function() win:StartMoving() end)
-    head:SetScript("OnDragStop", function() win:StopMovingOrSizing() end)
-    local icon = head:CreateTexture(nil, "ARTWORK")
-    icon:SetSize(24, 24)
-    icon:SetPoint("LEFT", 8, 0)
-    icon:SetTexture(o.icon or "Interface\\Icons\\INV_Misc_Book_09")
-    local title = head:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("LEFT", icon, "RIGHT", 8, 0)
-    title:SetText(o.title or ((Loc["%s profiles"]):format(kit.name or "")))
-    local close = CreateFrame("Button", nil, head, "UIPanelCloseButton")
-    close:SetPoint("RIGHT", 0, 0)
-    close:SetScript("OnClick", function() win:Hide() end)
-    local headLine = win:CreateTexture(nil, "BORDER")
-    headLine:SetPoint("TOPLEFT", 4, -HEAD_H)
-    headLine:SetPoint("TOPRIGHT", -4, -HEAD_H)
-    headLine:SetHeight(1)
-    headLine:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.35)
+-- The in-use profile's settings can't change in combat (the kit's buttons
+-- can't move then); the window says so and greys them.
+local function LockedNow(kit) return InCombatLockdown() and not P.EditingOther(kit) end
 
-    -- The strip: which profile each of your specs uses.
-    local strip = CreateFrame("Frame", nil, win)
-    strip:SetPoint("TOPLEFT", 4, -HEAD_H - 1)
-    strip:SetPoint("TOPRIGHT", -4, -HEAD_H - 1)
-    strip:SetHeight(STRIP_H)
-    local stripBg = strip:CreateTexture(nil, "BACKGROUND")
-    stripBg:SetAllPoints()
-    stripBg:SetColorTexture(0, 0, 0, 0.35)
-    local specs = {}
-    local x = PAD
-    for g = 1, 2 do
-        local s = {}
-        s.label = strip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        s.label:SetPoint("LEFT", x, 0)
-        s.label:SetText(P.HasDualSpec() and (Loc["Spec %d"]):format(g) or Loc["Profile"])
-        s.drop = UI.Dropdown(strip, 180, function() return P.Name(kit, P.SpecOf(kit, g)) end, function(root)
-            for _, e in ipairs(P.List(kit)) do
-                root:CreateRadio(e.name, function() return P.SpecOf(kit, g) == e.id end,
-                    function() P.SetSpec(kit, g, e.id) end)
-            end
-        end)
-        s.drop:SetPoint("LEFT", s.label, "RIGHT", 8, 0)
-        s.tag = CreateFrame("Frame", nil, strip)
-        s.tag:SetSize(46, 14)
-        s.tag:SetPoint("LEFT", s.drop, "RIGHT", 6, 0)
-        local tb = s.tag:CreateTexture(nil, "BACKGROUND")
-        tb:SetAllPoints()
-        tb:SetColorTexture(1, 0.82, 0, 1)
-        local tt = s.tag:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        tt:SetPoint("CENTER")
-        tt:SetText(Loc["active"])
-        tt:SetTextColor(0.06, 0.05, 0.07)
-        s.tag:SetScript("OnEnter", function(self) UI.Tip(self, Loc["active"], Loc["The spec you're in now."], Anchor) end)
-        s.tag:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        s.tag:EnableMouse(true)
-        specs[g] = s
-        x = x + 300
-    end
-    local stripHint = strip:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    stripHint:SetPoint("RIGHT", -PAD, 0)
-    stripHint:SetWidth(200)
-    stripHint:SetJustifyH("RIGHT")
-    stripHint:SetText(Loc["Each spec uses one profile. It comes in when you swap specs."])
-
-    local top = HEAD_H + 1 + STRIP_H
-
-    -- The list, down the left.
-    local left = CreateFrame("Frame", nil, win)
-    left:SetPoint("TOPLEFT", 4, -top)
-    left:SetPoint("BOTTOMLEFT", 4, 4)
-    left:SetWidth(LIST_W)
-    local leftBg = left:CreateTexture(nil, "BACKGROUND")
-    leftBg:SetAllPoints()
-    leftBg:SetColorTexture(0, 0, 0, 0.3)
-    local leftLine = left:CreateTexture(nil, "BORDER")
-    leftLine:SetPoint("TOPRIGHT")
-    leftLine:SetPoint("BOTTOMRIGHT")
-    leftLine:SetWidth(1)
-    leftLine:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.25)
-    local newBtn = UI.GoldButton(left, Loc["+ New"], 22, 84)
-    newBtn:SetPoint("BOTTOMLEFT", 10, 10)
-    local copyBtn = UI.GoldButton(left, Loc["Copy"], 22, 84)
-    copyBtn:SetPoint("BOTTOMRIGHT", -10, 10)
-    local listHint = left:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    listHint:SetPoint("BOTTOMLEFT", 12, 40)
-    listHint:SetPoint("BOTTOMRIGHT", -12, 40)
-    listHint:SetJustifyH("LEFT")
-    listHint:SetText(Loc["Numbers show which of your specs use a profile; gold is the spec you're in."])
-    local lsf, lchild = UI.Scroll(left)
-    lsf:SetPoint("TOPLEFT", 0, -6)
-    lsf:SetPoint("BOTTOMRIGHT", -10, 82)
-    lsf.w, lsf.h = LIST_W - 10, WIN_H - top - 4 - 6 - 82
-    local heads, rows = {}, {}
-    local function Head(i)
-        if not heads[i] then
-            local h = lchild:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-            heads[i] = h
+-- Kit Core's hooks for the settings window's own rows.
+local function Hook(kit)
+    local C = _G.KitCore
+    if not (C and C.optRedirect) then return end
+    local function For(root, sub)
+        local function PathOf(key)
+            if sub == "pinned" then return "char.pinned" end
+            return root .. "." .. (sub and (sub .. ".") or "") .. tostring(key)
         end
-        return heads[i]
+        C.optRedirect[sub == "picks" and kit.cdb.picks or sub == "pinned" and kit.cdb.pinned or (root == "db" and kit.db or kit.cdb)] = function(key)
+            if not P.EditingOther(kit) then return nil end
+            local path = PathOf(key)
+            if not KeySet(kit)[path] then return nil end
+            local id = P.EditId(kit)
+            if sub == "pinned" then
+                return function()
+                    local t = StoredGet(kit, id, path)
+                    return type(t) == "table" and t[key] or nil
+                end, function(v)
+                    local t = Copy(StoredGet(kit, id, path))
+                    if type(t) ~= "table" then t = {} end
+                    t[key] = v and true or nil
+                    StoredSet(kit, id, path, t)
+                    P.Paint(kit)
+                end
+            end
+            return function() return StoredGet(kit, id, path) end,
+                function(v) StoredSet(kit, id, path, v) P.Paint(kit) end
+        end
+        C.optLocked[sub == "picks" and kit.cdb.picks or sub == "pinned" and kit.cdb.pinned or (root == "db" and kit.db or kit.cdb)] = function(key)
+            return LockedNow(kit) and KeySet(kit)[PathOf(key)] and true or false
+        end
     end
+    For("db")
+    For("char")
+    if type(kit.cdb.picks) == "table" then For("char", "picks") end
+    if type(kit.cdb.pinned) == "table" then For("char", "pinned") end
+end
+P.Hook = Hook
+
+-- What the kit's own frames in the settings use (the little kit, the
+-- target bar's list): the profile being edited, saved as it changes.
+function P.EditApi(kit)
+    local o = O(kit)
+    if o.api then return o.api end
+    local api = { kit = kit, Copy = Copy, UI = UI }
+    o.api = api
+    function api.Anchor() return kit.optionsUI and kit.optionsUI.frame or nil end
+    function api.Id() return P.EditId(kit) end
+    function api.InUse() return not P.EditingOther(kit) end
+    function api.Locked() return LockedNow(kit) end
+    function api.Get(path)
+        if P.EditingOther(kit) then return StoredGet(kit, P.EditId(kit), path) end
+        return LiveGet(kit, path)
+    end
+    local function SetOne(path, v)
+        if P.EditingOther(kit) then
+            StoredSet(kit, P.EditId(kit), path, v)
+        else
+            LiveSet(kit, path, v)
+        end
+    end
+    local function Done()
+        if P.EditingOther(kit) then P.Paint(kit) else Redraw(kit) end
+    end
+    local function Blocked()
+        if LockedNow(kit) then
+            kit:Print(Loc["The profile in use can only change out of combat."], true)
+            P.Paint(kit)
+            return true
+        end
+    end
+    function api.Set(path, v)
+        if Blocked() then return end
+        SetOne(path, v)
+        Done()
+    end
+    function api.SetMany(list)
+        if Blocked() then return end
+        for _, pv in ipairs(list) do SetOne(pv[1], pv[2]) end
+        Done()
+    end
+    function api.Tip(owner, t, text) UI.Tip(owner, t, text, api.Anchor) end
+    function api.Repaint() P.Paint(kit) end
+    return api
+end
+
+-- The settings window edits `id` (nil or the one in use: back to it).
+function P.Edit(kit, id)
+    if id == kit.cdb.profileInUse or not (id and P.Exists(kit, id)) then id = nil end
+    P.editing[kit] = id
+    P.Paint(kit)
+end
+
+-- "In use · Spec 1", "Spec 2", "Built-in"... for the chip and the list.
+local function Status(kit, id)
+    local bits = {}
+    if id == kit.cdb.profileInUse then bits[#bits + 1] = Loc["in use"] end
+    local myKey = Me()
+    for _, u in ipairs(P.Users(kit, id)) do
+        if u.key == myKey and P.HasDualSpec() then bits[#bits + 1] = (Loc["Spec %d"]):format(u.g) end
+    end
+    if #bits == 0 then bits[1] = P.Builtin(kit, id) and Loc["built-in"] or Loc["not in use"] end
+    return table.concat(bits, " · ")
+end
+
+-- The chip by the settings window's title (Kit Core v43 calls this).
+local function HeaderChip(kit, win, title)
+    local C = _G.KitCore
+    local o = O(kit)
+    if not (o and o.live) then return end
+    local b = CreateFrame("Button", nil, win)
+    b:SetHeight(22)
+    b:SetPoint("LEFT", title, "RIGHT", 14, 0)
+    local bg = b:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    local edge = {}
+    for _, e in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" },
+        { "TOPLEFT", "BOTTOMLEFT", true }, { "TOPRIGHT", "BOTTOMRIGHT", true } }) do
+        local t = b:CreateTexture(nil, "BORDER")
+        t:SetPoint(e[1])
+        t:SetPoint(e[2])
+        if e[3] then t:SetWidth(1) else t:SetHeight(1) end
+        edge[#edge + 1] = t
+    end
+    local mark = C and C.MarkIcon and C.MarkIcon(b, 11)
+    if mark then mark:SetPoint("LEFT", 7, 0) end
+    b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    b.text:SetPoint("LEFT", 22, 0)
+    b.text:SetWordWrap(false)
+    local arrow = b:CreateTexture(nil, "OVERLAY")
+    arrow:SetSize(12, 12)
+    arrow:SetPoint("RIGHT", -5, 0)
+    arrow:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
+    arrow:SetRotation(-math.pi / 2)
+    arrow:SetVertexColor(GOLD[1], GOLD[2], GOLD[3])
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.1)
+    function b.Paint()
+        local id = P.EditId(kit)
+        local other = P.EditingOther(kit)
+        b.text:SetText(("|cffa89f8e%s|r %s |cffa89f8e· %s|r"):format(other and Loc["Editing"] or Loc["Profile"], P.Name(kit, id), Status(kit, id)))
+        b:SetWidth(math.min(250, math.floor(b.text:GetStringWidth()) + 42))
+        b.text:SetWidth(b:GetWidth() - 42)
+        if other then
+            bg:SetColorTexture(0.141, 0.102, 0.2, 0.95)
+            for _, t in ipairs(edge) do t:SetColorTexture(0.73, 0.64, 0.92, 1) end
+        else
+            bg:SetColorTexture(0, 0, 0, 0.7)
+            for _, t in ipairs(edge) do t:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.6) end
+        end
+    end
+    b:SetScript("OnClick", function(self)
+        UI.OpenMenu(self, function(root)
+            if root.CreateTitle then root:CreateTitle(Loc["Edit a profile"]) end
+            for _, e in ipairs(P.List(kit)) do
+                root:CreateRadio(e.name .. "  |cffa89f8e" .. Status(kit, e.id) .. "|r",
+                    function() return P.EditId(kit) == e.id end,
+                    function() P.Edit(kit, e.id) end)
+            end
+            root:CreateDivider()
+            root:CreateButton(Loc["New profile"], function()
+                local id = P.New(kit, Unique(kit, Loc["New profile"]))
+                P.Edit(kit, id)
+                P.ShowPage(kit)
+                o.renaming = id
+                P.Paint(kit)
+            end)
+            root:CreateButton(Loc["Manage profiles and specs"], function() P.ShowPage(kit) end)
+        end)
+    end)
+    b:SetScript("OnEnter", function(self)
+        UI.Tip(self, Loc["Profile"], Loc["Which profile these settings are for. It starts on the one you're using. Pick another to set it up without touching your kit."], function() return win end)
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    o.chip = b
+    b.Paint()
+end
+P.HeaderChip = HeaderChip
+
+-- Repaint everything profiles show: the chip, the line across the top,
+-- the settings in view.
+function P.Paint(kit)
+    local o = O(kit)
+    if not o then return end
+    if o.chip then o.chip.Paint() end
+    if kit.OptionsStrip and kit.optionsUI then
+        if P.EditingOther(kit) then
+            local inUse = P.Name(kit, kit.cdb.profileInUse)
+            kit:OptionsStrip((Loc["Editing %s. Your kit is using %s, so nothing on screen changes. Settings with the profile mark save to %s; the rest are shared."]):format(
+                P.Name(kit, P.EditId(kit)), inUse, P.Name(kit, P.EditId(kit))),
+                (Loc["Back to %s"]):format(inUse), function() P.Edit(kit, nil) end)
+        else
+            kit:OptionsStrip(nil)
+        end
+    end
+    if o.painting then return end
+    o.painting = true
+    if kit.PaintOptions and kit.optionsUI and kit.optionsUI.frame and kit.optionsUI.frame:IsShown() then
+        local ok, err = pcall(kit.PaintOptions, kit)
+        if not ok and geterrorhandler then geterrorhandler()(err) end
+    end
+    o.painting = nil
+end
+
+-- Show the Profiles page.
+function P.ShowPage(kit)
+    if kit.OpenOptions then kit:OpenOptions(Loc["Profiles"]) end
+end
+
+-- (Old names, kept for kits that still call them: the settings window.)
+function P.Open(kit) P.ShowPage(kit) end
+function P.Toggle(kit) P.ShowPage(kit) end
+
+-- The tag a kit puts on a card a profile holds (Kit Core v43): the name of
+-- the profile being edited.
+function P.TagFn(kit)
+    return function()
+        local o = O(kit)
+        if not (o and o.live) then return nil end
+        return P.Name(kit, P.EditId(kit))
+    end
+end
+
+---------------------------------------------------------------------------
+-- The Profiles page and the kit's right-click menu
+---------------------------------------------------------------------------
+
+-- A small dark button with gold words, as the settings window's.
+local function SmallButton(parent, text)
+    local b = UI.GoldButton(parent, text, 20)
+    b:SetWidth(math.max(48, math.floor(b.text:GetStringWidth() + 18)))
+    return b
+end
+
+-- The list of profiles: a row each (name, kind, who uses it, buttons), and
+-- under a row, while it's asked for, renaming or what deleting it means.
+local function ListFrame(kit, parent, w)
+    local o = O(kit)
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetWidth(w)
+    local rows = {}
+    local ask -- { id, kind = "delete"/"reset", to }
+    local ROW = 40
     local function Row(i)
         if rows[i] then return rows[i] end
-        local r = CreateFrame("Button", nil, lchild)
-        r:SetHeight(ROW_H)
-        r.sel = r:CreateTexture(nil, "BACKGROUND")
-        r.sel:SetAllPoints()
-        r.sel:SetColorTexture(1, 0.82, 0, 0.1)
-        r.bar = r:CreateTexture(nil, "BORDER")
-        r.bar:SetPoint("TOPLEFT")
-        r.bar:SetPoint("BOTTOMLEFT")
-        r.bar:SetWidth(2)
-        r.bar:SetColorTexture(1, 0.82, 0, 1)
-        local hl = r:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetAllPoints()
-        hl:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.08)
-        r.b2 = Badge(r)
-        r.b2:SetPoint("RIGHT", -6, 0)
-        r.b1 = Badge(r)
-        r.b1:SetPoint("RIGHT", r.b2, "LEFT", -3, 0)
-        r.changed = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        r.changed:SetText(Loc["changed"])
+        local r = CreateFrame("Frame", nil, f)
+        r:SetSize(w, ROW)
+        r.line = r:CreateTexture(nil, "BORDER")
+        r.line:SetPoint("BOTTOMLEFT")
+        r.line:SetPoint("BOTTOMRIGHT")
+        r.line:SetHeight(1)
+        r.line:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.12)
         r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        r.name:SetPoint("LEFT", 12, 0)
+        r.name:SetPoint("TOPLEFT", 2, -6)
+        r.name:SetWidth(170)
         r.name:SetJustifyH("LEFT")
         r.name:SetWordWrap(false)
+        r.kind = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        r.kind:SetPoint("TOPLEFT", 2, -22)
+        r.who = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.who:SetPoint("LEFT", 180, 0)
+        r.who:SetWidth(math.max(80, w - 180 - 236))
+        r.who:SetJustifyH("LEFT")
+        r.edit = SmallButton(r, Loc["Edit"])
+        r.copy = SmallButton(r, Loc["Copy"])
+        r.rename = SmallButton(r, Loc["Rename"])
+        r.last = SmallButton(r, Loc["Delete"])
+        r.last:SetPoint("RIGHT", -2, 0)
+        r.rename:SetPoint("RIGHT", r.last, "LEFT", -4, 0)
+        r.copy:SetPoint("RIGHT", r.rename, "LEFT", -4, 0)
+        r.edit:SetPoint("RIGHT", r.copy, "LEFT", -4, 0)
+        r.nameEdit = CreateFrame("EditBox", nil, r)
+        r.nameEdit:SetSize(170, 20)
+        r.nameEdit:SetPoint("TOPLEFT", -2, -3)
+        r.nameEdit:SetAutoFocus(false)
+        r.nameEdit:SetFontObject("GameFontHighlight")
+        r.nameEdit:SetTextInsets(4, 4, 0, 0)
+        r.nameEdit:SetMaxLetters(32)
+        UI.Well(r.nameEdit, 0.8)
+        r.nameEdit:Hide()
         rows[i] = r
         return r
     end
-
-    -- The right: the profile, its settings, Save and Cancel.
-    local right = CreateFrame("Frame", nil, win)
-    right:SetPoint("TOPLEFT", left, "TOPRIGHT", PAD, -10)
-    right:SetPoint("BOTTOMRIGHT", -PAD, 4)
-    local nameText = right:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    nameText:SetPoint("TOPLEFT", 0, -4)
-    nameText:SetJustifyH("LEFT")
-    local nameEdit = CreateFrame("EditBox", nil, right)
-    nameEdit:SetSize(260, 24)
-    nameEdit:SetPoint("TOPLEFT", -4, 0)
-    nameEdit:SetAutoFocus(false)
-    nameEdit:SetFontObject("GameFontNormalLarge")
-    nameEdit:SetTextInsets(6, 6, 0, 0)
-    nameEdit:SetMaxLetters(32)
-    UI.Well(nameEdit, 0.7)
-    nameEdit:Hide()
-    local builtTag = right:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    builtTag:SetText(Loc["Built-in"])
-    local resetBtn = UI.GoldButton(right, Loc["Reset"], 22)
-    resetBtn:SetPoint("TOPRIGHT", 0, -2)
-    local deleteBtn = UI.GoldButton(right, Loc["Delete"], 22)
-    deleteBtn:SetPoint("TOPRIGHT", 0, -2)
-    local renameBtn = UI.GoldButton(right, Loc["Rename"], 22)
-    renameBtn:SetPoint("RIGHT", deleteBtn, "LEFT", -6, 0)
-    local nameErr = right:CreateFontString(nil, "OVERLAY", "GameFontRedSmall")
-    nameErr:SetPoint("TOPLEFT", 0, -30)
-    nameErr:SetJustifyH("LEFT")
-    local usedBy = right:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    usedBy:SetPoint("TOPLEFT", 0, -34)
-    usedBy:SetPoint("RIGHT", 0, 0)
-    usedBy:SetJustifyH("LEFT")
-    local status = right:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    status:SetPoint("TOPLEFT", usedBy, "BOTTOMLEFT", 0, -4)
-    status:SetPoint("RIGHT", 0, 0)
-    status:SetJustifyH("LEFT")
-
-    -- Foot: the draft, Cancel and Save.
-    local foot = CreateFrame("Frame", nil, right)
-    foot:SetPoint("BOTTOMLEFT")
-    foot:SetPoint("BOTTOMRIGHT")
-    foot:SetHeight(FOOT_H)
-    local footLine = foot:CreateTexture(nil, "BORDER")
-    footLine:SetPoint("TOPLEFT")
-    footLine:SetPoint("TOPRIGHT")
-    footLine:SetHeight(1)
-    footLine:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.25)
-    local saveBtn = UI.GoldButton(foot, Loc["Save"], 24, 90)
-    saveBtn:SetPoint("RIGHT", 0, -2)
-    local cancelBtn = UI.GoldButton(foot, Loc["Cancel"], 24, 90)
-    cancelBtn:SetPoint("RIGHT", saveBtn, "LEFT", -8, 0)
-    local footNote = foot:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    footNote:SetPoint("LEFT", 0, -2)
-    footNote:SetPoint("RIGHT", cancelBtn, "LEFT", -10, 0)
-    footNote:SetJustifyH("LEFT")
-
-    -- The kit's sections, in cards, scrolling.
-    local sf, child = UI.Scroll(right)
-    sf:SetPoint("TOPLEFT", 0, -78)
-    sf:SetPoint("BOTTOMRIGHT", foot, "TOPRIGHT", -12, 8)
-    sf.w = WIN_W - 4 - LIST_W - 2 * PAD - 12
-    sf.h = (WIN_H - top - 10 - 4) - 78 - (FOOT_H + 8)
-    local cards = {}
-
-    -- What the sections see.
-    local api = { kit = kit, Copy = Copy, UI = UI, Anchor = Anchor }
-    local Paint
-    local function Base() return P.Values(kit, W.sel) end
-    function api.Id() return W.sel end
-    function api.InUse() return W.sel == kit.cdb.profileInUse end
-    -- (a setting the profile doesn't set reads as the kit's default)
-    function api.Get(path)
-        local e = W.draft[path]
-        if e then return Resolved(kit, path, e.v) end
-        local b = W.base and W.base[path]
-        return Resolved(kit, path, b and b.v)
-    end
-    local function SetOne(base, path, v)
-        local b = base[path]
-        if SameAt(kit, path, v, b and b.v) then W.draft[path] = nil else W.draft[path] = { v = Copy(v) } end
-    end
-    function api.Set(path, v)
-        SetOne(Base(), path, v)
-        Paint()
-    end
-    function api.SetMany(list)
-        local base = Base()
-        for _, pv in ipairs(list) do SetOne(base, pv[1], pv[2]) end
-        Paint()
-    end
-    function api.Tip(owner, t, text) UI.Tip(owner, t, text, Anchor) end
-    -- Paint the whole window again (a section that changed what it shows,
-    -- or its height, without changing the profile).
-    function api.Repaint() Paint() end
-    for i, s in ipairs(o.sections and o.sections(kit) or {}) do
-        local card = CreateFrame("Frame", nil, child)
-        local bg = card:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        bg:SetColorTexture(0, 0, 0, 0.3)
-        UI.GoldEdge(card, 0.25)
-        card.title = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        card.title:SetPoint("TOPLEFT", CARD_PAD, -CARD_PAD + 2)
-        card.title:SetText(s.title or "")
-        card.hint = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        card.hint:SetPoint("LEFT", card.title, "RIGHT", 10, 0)
-        card.hint:SetPoint("RIGHT", card, "RIGHT", -CARD_PAD, 0)
-        card.hint:SetJustifyH("LEFT")
-        card.hint:SetWordWrap(false)
-        card.hint:SetText(s.hint or "")
-        cards[i] = card
-        card.make = s.make
-    end
-
-    -- A question over the window: text, an optional dropdown, and buttons
-    -- ({ label, fn }; Esc or a click outside is the last one).
-    local veil = CreateFrame("Frame", nil, win)
-    veil:SetAllPoints()
-    veil:SetFrameLevel(win:GetFrameLevel() + 50)
-    veil:EnableMouse(true)
-    local veilBg = veil:CreateTexture(nil, "BACKGROUND")
-    veilBg:SetAllPoints()
-    veilBg:SetColorTexture(0, 0, 0, 0.55)
-    veil:Hide()
-    local box = UI.Panel("Frame", nil, veil)
-    box:SetPoint("CENTER", 0, 40)
-    box:SetSize(380, 120)
-    box.text = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    box.text:SetPoint("TOPLEFT", 16, -16)
-    box.text:SetWidth(348)
-    box.text:SetJustifyH("LEFT")
-    box.sub = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    box.sub:SetJustifyH("LEFT")
-    box.sub:SetWidth(348)
-    box.btns = {}
-    local askDrop, askPick
-    box.drop = UI.Dropdown(box, 200, function() return askPick and P.Name(kit, askPick) or "" end, function(root)
+    -- Under a row: the question for delete or reset, or a rename's problem.
+    local q = CreateFrame("Frame", nil, f)
+    q:SetSize(w, 56)
+    q.text = q:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    q.text:SetPoint("TOPLEFT", 10, -6)
+    q.text:SetWidth(w - 20)
+    q.text:SetJustifyH("LEFT")
+    q.drop = UI.Dropdown(q, 180, function() return ask and ask.to and P.Name(kit, ask.to) or "" end, function(root)
         for _, e in ipairs(P.List(kit)) do
-            if e.id ~= W.sel then
-                root:CreateRadio(e.name, function() return askPick == e.id end,
-                    function() askPick = e.id box.drop.Paint() end)
+            if not ask or e.id ~= ask.id then
+                root:CreateRadio(e.name, function() return ask and ask.to == e.id end, function() if ask then ask.to = e.id q.drop.Paint() end end)
             end
         end
     end)
-    local function Ask(text, sub, buttons, withDrop)
-        box.text:SetText(text)
-        local y = 16 + math.ceil(box.text:GetStringHeight()) + 10
-        box.sub:ClearAllPoints()
-        box.sub:SetPoint("TOPLEFT", 16, -y)
-        box.sub:SetText(sub or "")
-        box.sub:SetShown(sub ~= nil)
-        if sub then y = y + math.ceil(box.sub:GetStringHeight()) + 8 end
-        box.drop:ClearAllPoints()
-        box.drop:SetPoint("TOPLEFT", 16, -y)
-        box.drop:SetShown(withDrop and true or false)
-        if withDrop then
-            box.drop.Paint()
-            y = y + 30
+    q.yes = SmallButton(q, Loc["Delete"])
+    q.no = SmallButton(q, Loc["Keep it"])
+    q.no:SetScript("OnClick", function() ask = nil P.Paint(kit) end)
+    q.yes:SetScript("OnClick", function()
+        if not ask then return end
+        local a = ask
+        ask = nil
+        if a.kind == "delete" then
+            if P.EditId(kit) == a.id then P.editing[kit] = nil end
+            P.Delete(kit, a.id, a.to)
+        else
+            P.Reset(kit, a.id)
         end
-        for _, b in ipairs(box.btns) do b:Hide() end
-        local prev
-        for i = #buttons, 1, -1 do
-            local spec = buttons[i]
-            local b = box.btns[i] or UI.GoldButton(box, "", 22, 96)
-            box.btns[i] = b
-            b.text:SetText(spec[1])
-            b:ClearAllPoints()
-            if prev then b:SetPoint("RIGHT", prev, "LEFT", -8, 0) else b:SetPoint("BOTTOMRIGHT", -16, 14) end
-            b:SetScript("OnClick", function() veil:Hide() spec[2]() end)
-            b:Show()
-            prev = b
-        end
-        box:SetHeight(y + 50)
-        veil.cancel = buttons[#buttons][2]
-        veil:Show()
-    end
-    veil:SetScript("OnMouseDown", function() veil:Hide() if veil.cancel then veil.cancel() end end)
-    box:EnableMouse(true)
-    win:SetScript("OnHide", function()
-        veil:Hide()
-        if nameEdit:IsShown() then nameEdit:ClearFocus() nameEdit:Hide() W.renaming = false end
+        P.Paint(kit)
     end)
+    q:Hide()
 
-    -- With a draft, first ask whether to save it.
-    local function Dirty() return next(W.draft) ~= nil end
-    local function Save()
-        if not Dirty() then return true end
-        if P.Save(kit, W.sel, W.draft) then
-            W.draft = {}
-            Paint()
-            return true
-        end
-        return false
-    end
-    local function Guard(fn)
-        if not Dirty() then fn() return end
-        Ask((Loc["Save your changes to %s?"]):format(P.Name(kit, W.sel)), nil, {
-            { Loc["Save"], function() if Save() then fn() end end },
-            { Loc["Don't save"], function() W.draft = {} fn() end },
-            { Loc["Cancel"], function() end },
-        })
-    end
-    local function Select(id)
-        W.sel, W.draft, W.renaming, W.nameErr = id, {}, false, nil
-        nameEdit:Hide()
-        sf.bar:SetValue(0)
-        Paint()
-    end
-    W.Select = function(id) Guard(function() Select(id) end) end
-
-    local function StartRename()
-        W.renaming, W.nameErr = true, nil
-        nameEdit:SetText(P.Name(kit, W.sel))
-        nameEdit:Show()
-        nameEdit:SetFocus()
-        nameEdit:HighlightText()
-        Paint()
-    end
-    local function EndRename(keep)
-        if not W.renaming then return end
+    local function EndRename(r, id, keep)
+        if o.renaming ~= id then return end
         if keep then
-            local err = P.Rename(kit, W.sel, nameEdit:GetText())
+            local err = P.Rename(kit, id, r.nameEdit:GetText())
             if err then
-                W.nameErr = err
-                Paint()
-                nameEdit:SetFocus()
+                o.renameErr = err
+                P.Paint(kit)
+                r.nameEdit:SetFocus()
                 return
             end
         end
-        W.renaming, W.nameErr = false, nil
-        nameEdit:ClearFocus()
-        nameEdit:Hide()
-        Paint()
+        o.renaming, o.renameErr = nil, nil
+        r.nameEdit:ClearFocus()
+        r.nameEdit:Hide()
+        P.Paint(kit)
     end
-    nameEdit:SetScript("OnEnterPressed", function() EndRename(true) end)
-    nameEdit:SetScript("OnEscapePressed", function() EndRename(false) end)
-    nameEdit:SetScript("OnEditFocusLost", function() if W.renaming and not W.nameErr then EndRename(true) end end)
-    renameBtn:SetScript("OnClick", StartRename)
 
-    newBtn:SetScript("OnClick", function()
-        Guard(function()
-            local id = P.New(kit, Unique(kit, Loc["New profile"]))
-            Select(id)
-            StartRename()
-        end)
-    end)
-    newBtn:SetScript("OnEnter", function(self) UI.Tip(self, Loc["New profile"], Loc["A new profile with the kit's starting settings. Name it, set it up, Save. Your kit isn't touched."], Anchor) end)
-    newBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    copyBtn:SetScript("OnClick", function()
-        Guard(function()
-            local id = P.New(kit, Unique(kit, (Loc["%s copy"]):format(P.Name(kit, W.sel))), P.Values(kit, W.sel))
-            Select(id)
-            StartRename()
-        end)
-    end)
-    copyBtn:SetScript("OnEnter", function(self) UI.Tip(self, Loc["Copy"], Loc["A new profile with the same settings as the one shown."], Anchor) end)
-    copyBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-
-    deleteBtn:SetScript("OnClick", function()
-        local id = W.sel
-        if id == kit.cdb.profileInUse and InCombatLockdown() then
-            kit:Print(Loc["The profile in use can only change out of combat."], true)
-            return
-        end
-        local users = P.Users(kit, id)
-        local names = {}
-        for _, u in ipairs(users) do names[#names + 1] = UserText(u) end
-        askPick = nil
-        for _, e in ipairs(P.List(kit)) do if e.id ~= id then askPick = e.id break end end
-        local sub = #users > 0 and (Loc["%s use it. They switch to:"]):format(table.concat(names, Loc[" and "])) or nil
-        Ask((Loc["Delete %s for all your characters?"]):format(P.Name(kit, id)), sub, {
-            { Loc["Delete"], function()
-                if P.Delete(kit, id, askPick) then
-                    W.draft = {}
-                    Select(P.SpecOf(kit, Group(kit)))
-                end
-            end },
-            { Loc["Keep it"], function() end },
-        }, #users > 0)
-    end)
-    resetBtn:SetScript("OnClick", function()
-        local id = W.sel
-        if not P.Changed(kit, id) and not Dirty() then return end
-        Ask((Loc["Put %s back to how it came? Your changes to it are lost."]):format(P.Name(kit, id)), nil, {
-            { Loc["Reset"], function() if P.Reset(kit, id) then W.draft = {} Paint() end end },
-            { Loc["Keep it"], function() end },
-        })
-    end)
-    resetBtn:SetScript("OnEnter", function(self) UI.Tip(self, Loc["Reset"], Loc["Put this built-in profile back to how it came."], Anchor) end)
-    resetBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    saveBtn:SetScript("OnClick", function() Save() end)
-    cancelBtn:SetScript("OnClick", function() W.draft = {} Paint() end)
-
-    function Paint()
-        if not win:IsShown() then return end
-        if not (W.sel and P.Exists(kit, W.sel)) then
-            W.sel, W.draft = P.SpecOf(kit, Group(kit)), {}
-        end
-        W.base = Base()
-        -- (draft entries the profile has come round to aren't changes any more)
-        for path, e in pairs(W.draft) do
-            local b = W.base[path]
-            if SameAt(kit, path, e.v, b and b.v) then W.draft[path] = nil end
-        end
-        local g = Group(kit)
-        local dual = P.HasDualSpec()
-        local inUse = kit.cdb.profileInUse
-        for i, s in ipairs(specs) do
-            local show = i == 1 or dual
-            s.label:SetShown(show)
-            s.drop:SetShown(show)
-            s.drop.Paint()
-            s.tag:SetShown(show and dual and i == g)
-        end
-
-        -- The list.
-        local y, ri, hi = -4, 0, 0
+    function f.Paint()
         local list = P.List(kit)
-        local lw = lsf.Size()
-        local lastBuiltin
-        for _, e in ipairs(list) do
-            if e.builtin ~= lastBuiltin then
-                lastBuiltin = e.builtin
-                hi = hi + 1
-                local h = Head(hi)
-                h:ClearAllPoints()
-                h:SetPoint("TOPLEFT", 12, y - 6)
-                h:SetText(e.builtin and Loc["BUILT-IN"] or Loc["YOURS"])
-                h:Show()
-                y = y - 24
-            end
-            ri = ri + 1
-            local r = Row(ri)
+        local y = 0
+        for _, r in pairs(rows) do r:Hide() end
+        q:Hide()
+        if ask and not P.Exists(kit, ask.id) then ask = nil end
+        for i, e in ipairs(list) do
+            local r = Row(i)
+            local id = e.id
             r:ClearAllPoints()
-            r:SetPoint("TOPLEFT", 0, y)
-            r:SetWidth(lw)
-            local sel = e.id == W.sel
-            r.sel:SetShown(sel)
-            r.bar:SetShown(sel)
-            r.name:SetText(e.name)
-            if sel then r.name:SetTextColor(1, 0.82, 0) else r.name:SetTextColor(0.85, 0.82, 0.74) end
-            local b = {}
-            for gg = 1, dual and 2 or 1 do
-                if P.SpecOf(kit, gg) == e.id then b[#b + 1] = gg end
-            end
-            r.b1:Hide() r.b2:Hide()
-            local slots = { r.b2, r.b1 }
-            for i = #b, 1, -1 do
-                local badge = slots[#b - i + 1]
-                badge.Set(b[i], b[i] == g)
-                badge:Show()
-            end
-            local rightEdge = (#b == 2 and r.b1) or (#b == 1 and r.b2) or nil
-            local ch = e.builtin and P.Changed(kit, e.id)
-            r.changed:SetShown(ch and true or false)
-            r.changed:ClearAllPoints()
-            if rightEdge then r.changed:SetPoint("RIGHT", rightEdge, "LEFT", -4, 0) else r.changed:SetPoint("RIGHT", -6, 0) end
-            r.name:ClearAllPoints()
-            r.name:SetPoint("LEFT", 12, 0)
-            r.name:SetPoint("RIGHT", ch and r.changed or rightEdge or r, ch and "LEFT" or (rightEdge and "LEFT" or "RIGHT"), -4, 0)
-            r:SetScript("OnClick", function() if e.id ~= W.sel then W.Select(e.id) end end)
+            r:SetPoint("TOPLEFT", 0, -y)
             r:Show()
-            y = y - ROW_H
-        end
-        for i = ri + 1, #rows do rows[i]:Hide() end
-        for i = hi + 1, #heads do heads[i]:Hide() end
-        lchild:SetHeight(-y + 6)
-        lsf.Update()
-
-        -- The profile's head.
-        local builtin = P.Builtin(kit, W.sel)
-        nameText:SetText(P.Name(kit, W.sel))
-        nameText:SetShown(not W.renaming)
-        builtTag:ClearAllPoints()
-        builtTag:SetPoint("LEFT", nameText, "RIGHT", 10, 0)
-        builtTag:SetShown(builtin and not W.renaming)
-        renameBtn:SetShown(not builtin and not W.renaming)
-        deleteBtn:SetShown(not builtin and not W.renaming)
-        resetBtn:SetShown(builtin)
-        resetBtn.SetOn(P.Changed(kit, W.sel) or Dirty())
-        nameErr:SetText(W.nameErr or "")
-        nameErr:SetShown(W.nameErr ~= nil)
-        local users = P.Users(kit, W.sel)
-        if #users > 0 then
+            local inUse = id == kit.cdb.profileInUse
+            local editing = id == P.EditId(kit)
+            r.name:SetText(e.name)
+            r.name:SetFontObject(editing and "GameFontNormal" or "GameFontHighlight")
+            local kindText = e.builtin and Loc["Built-in"] or Loc["Yours"]
+            if e.builtin and P.Changed(kit, id) then kindText = kindText .. " · " .. Loc["changed"] end
+            if editing then kindText = kindText .. " · " .. Loc["editing now"] end
+            r.kind:SetText(kindText)
+            local users = P.Users(kit, id)
             local names = {}
             for _, u in ipairs(users) do names[#names + 1] = UserText(u) end
-            usedBy:SetText((Loc["Used by %s"]):format(table.concat(names, " · ")))
-        else
-            usedBy:SetText(Loc["Not used by a spec yet. Pick it for one at the top."])
-        end
-        usedBy:SetShown(W.nameErr == nil)
-        local live = W.sel == inUse
-        if live and InCombatLockdown() then
-            status:SetText(Loc["On your kit now. In combat: saving waits until the fight's over."])
-            status:SetTextColor(1, 0.45, 0.4)
-        elseif live then
-            status:SetText(Loc["On your kit now: saving puts your changes on it, and picks you make on the kit save here too."])
-            status:SetTextColor(0.89, 0.81, 0.56)
-        else
-            status:SetText(Loc["Not on your kit right now: saving changes the profile only."])
-            status:SetTextColor(0.64, 0.61, 0.53)
-        end
-
-        -- The sections.
-        local cw = sf.Size()
-        local cy = 0
-        for _, card in ipairs(cards) do
-            -- (moved only when its spot changes: a card re-anchored while
-            -- one of its sliders is being dragged can drop the drag)
-            if card.atY ~= cy then
-                card.atY = cy
-                card:ClearAllPoints()
-                card:SetPoint("TOPLEFT", 0, -cy)
+            r.who:SetText(#names > 0 and table.concat(names, ", ") or Loc["Nobody"])
+            if inUse then r.who:SetText(r.who:GetText() .. "  |cffffd25a" .. Loc["In use now"] .. "|r") end
+            r.edit:SetShown(not editing)
+            r.edit:SetScript("OnClick", function()
+                P.Edit(kit, id)
+                if o.editPage and kit.OpenOptions then kit:OpenOptions(o.editPage) end
+            end)
+            r.copy:SetScript("OnClick", function()
+                local nid = P.New(kit, Unique(kit, (Loc["%s copy"]):format(e.name)), P.Values(kit, id))
+                o.renaming = nid
+                P.Paint(kit)
+            end)
+            r.rename:SetShown(not e.builtin)
+            r.rename:SetScript("OnClick", function()
+                o.renaming, o.renameErr = id, nil
+                P.Paint(kit)
+            end)
+            r.last.text:SetText(e.builtin and Loc["Reset"] or Loc["Delete"])
+            r.last:SetWidth(math.max(48, math.floor(r.last.text:GetStringWidth() + 18)))
+            r.last:SetAlpha((e.builtin and not P.Changed(kit, id)) and 0.4 or 1)
+            r.last:SetScript("OnClick", function()
+                if inUse and InCombatLockdown() then
+                    kit:Print(Loc["The profile in use can only change out of combat."], true)
+                    return
+                end
+                if e.builtin then
+                    if not P.Changed(kit, id) then return end
+                    ask = { id = id, kind = "reset" }
+                else
+                    local to
+                    for _, x in ipairs(list) do if x.id ~= id then to = x.id break end end
+                    ask = { id = id, kind = "delete", to = to }
+                end
+                P.Paint(kit)
+            end)
+            -- Renaming: the name becomes a box.
+            if o.renaming == id and not e.builtin then
+                r.name:Hide()
+                r.nameEdit:Show()
+                if not r.nameEdit:HasFocus() then
+                    r.nameEdit:SetText(e.name)
+                    r.nameEdit:SetFocus()
+                    r.nameEdit:HighlightText()
+                end
+                r.nameEdit:SetScript("OnEnterPressed", function() EndRename(r, id, true) end)
+                r.nameEdit:SetScript("OnEscapePressed", function() EndRename(r, id, false) end)
+                r.nameEdit:SetScript("OnEditFocusLost", function() if o.renaming == id and not o.renameErr then EndRename(r, id, true) end end)
+                if o.renameErr then r.kind:SetText("|cffff6b5c" .. o.renameErr .. "|r") end
+            else
+                r.name:Show()
+                r.nameEdit:Hide()
             end
-            card:SetWidth(cw)
-            if not card.body and card.make then
-                card.body = card.make(card, cw - 2 * CARD_PAD, api)
-                card.body:SetPoint("TOPLEFT", CARD_PAD, -CARD_PAD - 20)
+            y = y + ROW
+            if ask and ask.id == id then
+                q:ClearAllPoints()
+                q:SetPoint("TOPLEFT", 0, -y)
+                if ask.kind == "delete" then
+                    local hasUsers = #users > 0
+                    q.text:SetText(hasUsers and (Loc["Delete %s for all your characters? %s use it. They switch to:"]):format(e.name, table.concat(names, Loc[" and "]))
+                        or (Loc["Delete %s for all your characters?"]):format(e.name))
+                    q.drop:SetShown(hasUsers)
+                    q.yes.text:SetText(Loc["Delete"])
+                else
+                    q.text:SetText((Loc["Put %s back to how it came? Your changes to it are lost."]):format(e.name))
+                    q.drop:Hide()
+                    q.yes.text:SetText(Loc["Reset"])
+                end
+                local qy = 6 + math.ceil(q.text:GetStringHeight()) + 6
+                q.drop:ClearAllPoints()
+                q.drop:SetPoint("TOPLEFT", 10, -qy)
+                if q.drop:IsShown() then q.drop.Paint() end
+                q.no:ClearAllPoints()
+                q.no:SetPoint("TOPRIGHT", -2, -qy)
+                q.yes:ClearAllPoints()
+                q.yes:SetPoint("RIGHT", q.no, "LEFT", -6, 0)
+                q:SetHeight(qy + 28)
+                q:Show()
+                y = y + q:GetHeight()
             end
-            if card.body and card.body.Paint then card.body.Paint() end
-            local h = CARD_PAD + 20 + (card.body and card.body:GetHeight() or 0) + CARD_PAD
-            card:SetHeight(h)
-            cy = cy + h + CARD_GAP
         end
-        child:SetHeight(math.max(1, cy - CARD_GAP))
-        sf.Update()
-
-        -- The foot.
-        local dirty = Dirty()
-        local blocked = live and InCombatLockdown()
-        saveBtn.SetOn(dirty and not blocked)
-        cancelBtn.SetOn(dirty)
-        if dirty and blocked then
-            footNote:SetText(Loc["Unsaved changes. Save once you're out of combat."])
-        elseif dirty then
-            footNote:SetText(Loc["Unsaved changes."])
-        else
-            footNote:SetText("")
-        end
+        f:SetHeight(math.max(1, y))
     end
-    win.Paint = Paint
-    win:SetScript("OnShow", function() Paint() end)
-    return win
+    o.listFrame = f
+    f.Paint()
+    return f
 end
 
--- Open the window on a profile (the one in use without).
-function P.Open(kit, id)
-    local o = O(kit)
-    if not (o and o.live) then return end
-    o.win = o.win or Build(kit)
-    local win = o.win
-    win:Show()
-    win:Raise()
-    if id then win.state.Select(id)
-    elseif not win.state.sel then win.state.sel = kit.cdb.profileInUse win.Paint() end
-end
-
-function P.Toggle(kit)
-    local o = O(kit)
-    if o and o.win and o.win:IsShown() then o.win:Hide() else P.Open(kit) end
-end
-
-function P.Paint(kit)
-    local o = O(kit)
-    if o and o.win and o.win:IsShown() then o.win.Paint() end
-    if o and o.settingsFrame and o.settingsFrame:IsVisible() then o.settingsFrame.Paint() end
-end
-
----------------------------------------------------------------------------
--- The kit's settings window and right-click menu
----------------------------------------------------------------------------
-
--- The Profiles page: which profile each spec uses, and the way to the window.
+-- The Profiles page (in the kit's "Kit" group).
 function P.Settings(kit, S)
     local o = O(kit)
-    S.Header(Loc["Profiles"])
-    if not (S.window and S.Custom) then return end
-    local tip = (o.tip and (o.tip .. " ") or "") .. Loc["Each spec uses one profile, and it comes in when you swap specs. Profiles are shared by all your characters."]
-    S.Custom(Loc["Your specs"], tip, function(parent, w)
+    if not (o and S.window and S.Custom) then
+        S.Header(Loc["Profiles"])
+        return
+    end
+    S.Header(Loc["Profiles"], {
+        desc = o.tip or Loc["A profile holds some of the kit's settings. Everything else is shared by every profile."],
+        actions = { { text = Loc["New profile"], tip = Loc["A new profile with the kit's starting settings, to name and set up. Your kit isn't touched."],
+            fn = function()
+                local id = P.New(kit, Unique(kit, Loc["New profile"]))
+                o.renaming = id
+                P.Paint(kit)
+            end } },
+    })
+    S.Subheader(Loc["This character's specs"])
+    local specTip = Loc["Each spec uses one profile, and it comes in when you swap specs. In combat the swap waits until the fight's over."]
+    S.Custom(Loc["Your specs"], specTip, function(parent, w)
         local f = CreateFrame("Frame", nil, parent)
         f:SetWidth(w)
-        local note = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        note:SetPoint("TOPLEFT", 0, 0)
-        note:SetWidth(w)
-        note:SetJustifyH("LEFT")
-        note:SetText(tip)
         local drops = {}
         for g = 1, 2 do
-            local label = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            local label = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
             local drop = UI.Dropdown(f, 200, function() return P.Name(kit, P.SpecOf(kit, g)) end, function(root)
                 for _, e in ipairs(P.List(kit)) do
                     root:CreateRadio(e.name, function() return P.SpecOf(kit, g) == e.id end,
                         function() P.SetSpec(kit, g, e.id) end)
                 end
             end)
-            drops[g] = { label = label, drop = drop }
+            local pill = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            pill:SetText(Loc["In use now"])
+            drops[g] = { label = label, drop = drop, pill = pill }
         end
-        local open = UI.GoldButton(f, Loc["Open the profile window"], 24)
-        open:SetScript("OnClick", function() P.Open(kit) end)
-        local more = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        more:SetWidth(w)
-        more:SetJustifyH("LEFT")
-        more:SetText(Loc["Make, copy, rename and set up profiles there, in use or not. Also in the kit's right-click menu."])
+        local note = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        note:SetWidth(w)
+        note:SetJustifyH("LEFT")
+        note:SetText(specTip)
         function f.Paint()
             local dual = P.HasDualSpec()
             local g = Group(kit)
-            local y = math.ceil(note:GetStringHeight()) + 12
+            local y = 0
             for i, d in ipairs(drops) do
                 local show = i == 1 or dual
                 d.label:SetShown(show)
                 d.drop:SetShown(show)
+                d.pill:SetShown(show and (i == g or not dual))
                 if show then
                     d.label:ClearAllPoints()
                     d.label:SetPoint("TOPLEFT", 0, -(y + 5))
-                    d.label:SetText(dual and ((Loc["Spec %d"]):format(i) .. ((i == g) and (" (" .. Loc["active"] .. ")") or "")) or Loc["Profile"])
+                    d.label:SetText(dual and (Loc["Spec %d"]):format(i) or Loc["Profile"])
                     d.drop:ClearAllPoints()
-                    d.drop:SetPoint("TOPLEFT", 110, -y)
+                    d.drop:SetPoint("TOPLEFT", 80, -y)
                     d.drop.Paint()
-                    y = y + 30
+                    d.pill:ClearAllPoints()
+                    d.pill:SetPoint("LEFT", d.drop, "RIGHT", 10, 0)
+                    y = y + 28
                 end
             end
-            open:ClearAllPoints()
-            open:SetPoint("TOPLEFT", 0, -(y + 4))
-            more:ClearAllPoints()
-            more:SetPoint("TOPLEFT", 0, -(y + 36))
-            f:SetHeight(y + 36 + math.ceil(more:GetStringHeight()) + 4)
+            note:ClearAllPoints()
+            note:SetPoint("TOPLEFT", 0, -(y + 2))
+            f:SetHeight(y + 4 + math.ceil(note:GetStringHeight()))
         end
-        o.settingsFrame = f
         f.Paint()
         return f
     end)
+    S.Subheader(Loc["All profiles"])
+    S.Custom(Loc["All profiles"], Loc["Every profile, shared by all your characters. Edit sets the settings window to that profile; Copy makes a new one from it."],
+        function(parent, w) return ListFrame(kit, parent, w) end)
 end
 
 -- A line in the kit's right-click menu: the profile of the spec you're in,
--- to change it there and then, and the way to the window.
+-- to change it there and then, and the way to the Profiles page.
 function P.Menu(kit, root)
     local o = O(kit)
     if not (o and o.live) then return end
@@ -1596,5 +1487,5 @@ function P.Menu(kit, root)
             function() P.SetSpec(kit, g, e.id) end)
     end
     sub:CreateDivider()
-    sub:CreateButton(Loc["Profiles..."], function() P.Open(kit) end)
+    sub:CreateButton(Loc["Profiles..."], function() P.ShowPage(kit) end)
 end

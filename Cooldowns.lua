@@ -230,7 +230,7 @@ local function New(kit, cfg)
     local function Label(def)
         if def.label then return def.label end
         local n = U.SpellName(best[def.key] or (def.ids and def.ids[1]))
-        if type(n) ~= "string" or n == "" or issecret(n) then return def.name end
+        if type(n) ~= "string" or issecret(n) or n == "" then return def.name end
         return n
     end
     CD.Label = function(key) return BY[key] and Label(BY[key]) end

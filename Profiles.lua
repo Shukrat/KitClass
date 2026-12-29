@@ -28,7 +28,7 @@ if ns.kclOlder then return end -- (a newer Kit Class is loaded: it runs this)
 -- Everything is a profile: there are no "own settings" any more. The first
 -- time a character loads this, what it had becomes a profile of its own,
 -- "<Name>'s setup", used by both its specs. Profiles and who uses which
--- (db.specUse["Name-Realm"] = { name, [1] = id, [2] = id }) are shared by
+-- (db.specUse[character] = { name, [1] = id, [2] = id }) are shared by
 -- all your characters, so the window can say who uses a profile and a
 -- delete can move them all to another one.
 --
@@ -355,10 +355,20 @@ end
 local function Group(kit) return P.ActiveGroup() or kit.cdb.profileGroup or 1 end
 P.Group = Group
 
-local function Me()
+-- This character: its key in db.specUse, its name, and the key it had before
+-- v5. That was "Name-Realm", but on Forever UnitName gives only the first
+-- name and the realm is blank, so two warlocks with the same first name were
+-- one entry. Now it's the GUID, as Kit Core v50 keeps it (cdb.who).
+local function Me(kit)
     local name = UnitName and UnitName("player") or nil
     local realm = GetRealmName and GetRealmName() or ""
-    return (name or "?") .. "-" .. (realm or ""), name or "?"
+    local old = (name or "?") .. "-" .. (realm or "")
+    local id = kit.cdb.who or (kit.Dock and kit.Dock.Who and kit.Dock.Who())
+    if not id then
+        id = UnitGUID and UnitGUID("player")
+        if id and issecretvalue and issecretvalue(id) then id = nil end
+    end
+    return id or old, name or "?", old
 end
 
 local function Uses(kit)
@@ -367,7 +377,7 @@ local function Uses(kit)
 end
 
 local function MyUse(kit)
-    local key, name = Me()
+    local key, name = Me(kit)
     local u = Uses(kit)
     u[key] = u[key] or { name = name }
     return u[key]
@@ -388,11 +398,11 @@ end
 -- Who uses a profile, on any of your characters: { { key, name, g, me }, ... }
 -- (this character first).
 function P.Users(kit, id)
-    local myKey = Me()
+    local myKey, _, old = Me(kit)
     local out = {}
     for key, u in pairs(Uses(kit)) do
         for g = 1, 2 do
-            if u[g] == id then out[#out + 1] = { key = key, name = u.name or key, g = g, me = key == myKey } end
+            if u[g] == id and (key ~= old or key == myKey) then out[#out + 1] = { key = key, name = u.name or key, g = g, me = key == myKey } end
         end
     end
     table.sort(out, function(a, b)
@@ -427,8 +437,19 @@ end
 -- "own settings" beside profiles: those are taken over too.)
 local function Migrate(kit)
     local db, cdb = kit.db, kit.cdb
-    local key, name = Me()
+    local key, name, old = Me(kit)
     if db.specUse and db.specUse[key] then return end
+    -- (v5) Already on profiles under the old key: its picks carry over, with
+    -- the profile it was really using for the spec it was in, since another
+    -- character may have changed the entry they shared. The old entry stays
+    -- for the rest of them.
+    local was = db.specUse and db.specUse[old]
+    if was and cdb.profileInUse then
+        local use = { name = name, was[1], was[2] }
+        if P.Exists(kit, cdb.profileInUse) then use[cdb.profileGroup or 1] = cdb.profileInUse end
+        db.specUse[key] = use
+        return
+    end
     db.profiles = db.profiles or {}
     -- The shared part as it was before any character moved over: the first
     -- one keeps it for the rest (by then it may be that one's profile's).

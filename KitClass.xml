@@ -3,4 +3,5 @@
     <Script file="KitClass.lua"/>
     <Script file="Range.lua"/>
     <Script file="Profiles.lua"/>
+    <Script file="Cooldowns.lua"/>
 </Ui>

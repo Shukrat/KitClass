@@ -30,6 +30,7 @@ jobs:
         kit:
           - WarlockKit
           - DruidKit
+          - MageKit
     env:
       GH_TOKEN: ${{ secrets.KITS_TOKEN }}
       TAG: ${{ inputs.tag || github.ref_name }}

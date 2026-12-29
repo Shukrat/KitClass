@@ -26,7 +26,8 @@ local addonName, ns = ...
 ---------------------------------------------------------------------------
 
 -- v4: the cooldown bar (Cooldowns.lua), from Warlock Kit.
-local VERSION = 4
+-- v5: which profile each spec uses is kept by character, not first name.
+local VERSION = 5
 -- Builds of the same VERSION (test builds while a version is in a pull
 -- request): the higher one wins too. Raise it with each change while VERSION
 -- stays put; back to 0 with a new VERSION.
